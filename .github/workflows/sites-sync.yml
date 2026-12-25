@@ -1,0 +1,42 @@
+name: Sync to Sites
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: sites-main
+  cancel-in-progress: true
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish static snapshot and verify commit
+        env:
+          SITE: https://etatheh.kueieta.chatgpt.site
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, json, base64, os
+          files = {}
+          for p in pathlib.Path('.').rglob('*'):
+              if any(part.startswith('.') for part in p.parts) or p.is_symlink() or not p.is_file():
+                  continue
+              if p.suffix.lower()[1:] in 'html css js mjs json svg jpg jpeg png webp gif ico woff2 woff pdf txt xml avif'.split():
+                  files[str(p)] = base64.b64encode(p.read_bytes()).decode()
+          assert 'index.html' in files
+          data = json.dumps(files)
+          assert len(data) <= 16000000, 'Static snapshot exceeds 16 MB encoded'
+          pathlib.Path(os.environ['RUNNER_TEMP'], 'site.json').write_text(data)
+          print('Publishing', len(files), 'files')
+          PY
+          token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$SITE" | jq -er .value)
+          echo "::add-mask::$token"
+          curl --fail-with-body --retry 3 -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @"$RUNNER_TEMP/site.json" "$SITE/_sync"
+          curl -fsS -D "$RUNNER_TEMP/headers" -o /dev/null "$SITE/?check=$GITHUB_SHA"
+          grep -i "^x-site-commit: $GITHUB_SHA" "$RUNNER_TEMP/headers"
